@@ -63,7 +63,7 @@ CREATE TABLE services (
     -- Constraints
     CONSTRAINT subdomain_length CHECK (char_length(subdomain) >= 3 AND char_length(subdomain) <= 63),
     CONSTRAINT subdomain_format CHECK (subdomain ~ '^[a-z0-9]([a-z0-9-]{1,61}[a-z0-9])?$'),
-    CONSTRAINT runtime_valid CHECK (runtime IN ('node', 'python', 'go', 'static')),
+    CONSTRAINT runtime_valid CHECK (runtime IN ('node', 'python', 'go', 'static', 'next', 'react')),
     CONSTRAINT status_valid CHECK (status IN ('created', 'pending_deployment', 'deploying', 'deployed', 'failed')),
     CONSTRAINT repo_url_format CHECK (repo_url ~* '^https?://(github\.com|gitlab\.com|bitbucket\.org)/')
 );

@@ -1,0 +1,18 @@
+# Copy to a private file, chmod 600, and fill in the empty values.
+# Literal NAME=value lines. Leave values unquoted.
+AWS_REGION=ap-south-1
+STACK_NAME=holonet-production
+SSH_KEY_NAME=holonet-deploy
+SSH_PRIVATE_KEY=
+ADMIN_CIDR=
+INSTANCE_TYPE=t3.medium
+DISK_GIB=60
+DNS_ZONE=hitanshu.xyz
+APP_HOST=holonet.hitanshu.xyz
+APPS_DOMAIN=holonet.hitanshu.xyz
+ACME_EMAIL=
+CLOUDFLARE_API_TOKEN=
+OPERATOR_USER=operator
+OPERATOR_PASSWORD=
+GITHUB_CLIENT_ID=
+GITHUB_CLIENT_SECRET=

@@ -346,6 +346,8 @@ npm run dev   # Client
 
 ## Production Deployment
 
+[Deploy Holonet on AWS](deploy/aws/README.md) with EC2, Cloudflare DNS, Certbot, and wildcard service routes.
+
 ### System Requirements
 - **CPU**: 4+ cores
 - **RAM**: 8GB+ minimum

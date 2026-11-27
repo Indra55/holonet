@@ -1,0 +1,20 @@
+[Unit]
+Description=Holonet API and deployment worker
+Wants=network-online.target
+After=network-online.target docker.service
+Requires=docker.service
+
+[Service]
+Type=exec
+User=holonet
+Group=holonet
+SupplementaryGroups=docker
+WorkingDirectory=/opt/holonet/current/server
+EnvironmentFile=/opt/holonet/current/holonet.env
+ExecStart=/usr/local/bin/bun run server.ts
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=330
+
+[Install]
+WantedBy=multi-user.target

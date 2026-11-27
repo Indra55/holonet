@@ -10,7 +10,10 @@ import webhookRoutes from "./routes/webhooks";
 import "./queue/deployment.worker";
 
 const app = express();
-const PORT = process.env.PORT || 3000;
+const PORT = Number(process.env.PORT || 3000);
+const HOST = process.env.HOST || "0.0.0.0";
+
+app.set("trust proxy", "loopback");
 
 app.use(cors({
     origin: process.env.CORS_ORIGIN || "http://localhost:5173",
@@ -53,7 +56,7 @@ app.get("*", (req, res) => {
     }
 });
 
-app.listen(PORT, () => {
+app.listen(PORT, HOST, () => {
     console.log(`Server running on port ${PORT}`);
 });
 

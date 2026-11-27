@@ -1,4 +1,4 @@
-export type Runtime = 'node' | 'python' | 'go' | 'static';
+export type Runtime = 'node' | 'python' | 'go' | 'static' | 'next' | 'react';
 export type ServiceStatus = 'created' | 'pending_deployment' | 'deployed' | 'failed';
 export type DeploymentStatus = 'queued' | 'building' | 'pushing_image' | 'deploying' | 'success' | 'failed';
 export type TriggerType = 'manual' | 'webhook';

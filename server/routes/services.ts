@@ -4,16 +4,13 @@ import { authMiddleware } from "../middleware/authMiddleware";
 import { deploymentQueue } from "../queue/deploymentQueue";
 import { createGitHubWebhook, deleteGitHubWebhook } from "../services/webhookService";
 import { stopContainer, removeNginxConfig } from "../services/deployer";
+import { isValidGitUrl } from "../services/builder";
 import { redis } from "../redis/client";
 
 const router = Router();
 
 const WEBHOOK_SECRET = process.env.WEBHOOK_SECRET || "holonet-webhook-secret";
 const BASE_URL = process.env.BASE_URL || "http://localhost:3000";
-
-function isValidGitUrl(url: string): boolean {
-  return /^(https?:\/\/)?(github\.com|gitlab\.com|bitbucket\.org)\/[\w-]+\/[\w.-]+/.test(url);
-}
 
 function isValidSubdomain(subdomain: string): boolean {
   return /^[a-z0-9]([a-z0-9-]{1,61}[a-z0-9])?$/.test(subdomain);
@@ -42,7 +39,7 @@ router.post("/create_service", authMiddleware, async (req: Request, res: Respons
       return res.status(409).json({ message: "Subdomain already taken. Please choose another." });
     }
 
-    const validRuntimes = ["node", "python", "go", "static"];
+    const validRuntimes = ["node", "python", "go", "static", "next", "react"];
     if (!validRuntimes.includes(runtime)) {
       return res.status(400).json({ message: `Invalid runtime. Must be one of: ${validRuntimes.join(", ")}` });
     }
@@ -51,7 +48,7 @@ router.post("/create_service", authMiddleware, async (req: Request, res: Respons
       if (runtime === "python") build_cmd = "pip install -r requirements.txt";
       else if (runtime === "node") build_cmd = "npm run build --if-present";
       else if (runtime === "go") build_cmd = "go build -o app .";
-      else if (runtime === "static") build_cmd = "npm run build";
+      else if (runtime === "static") build_cmd = "";
     }
     if (!start_cmd) {
       if (runtime === "python") start_cmd = "python app.py";
@@ -359,7 +356,9 @@ router.patch("/:id/env", authMiddleware, async (req: Request, res: Response) => 
     const user_id = req.user?.id;
     const { env_vars } = req.body;
 
-    if (!env_vars || typeof env_vars !== "object" || Array.isArray(env_vars)) {
+    if (!env_vars || typeof env_vars !== "object" || Array.isArray(env_vars) ||
+      Object.entries(env_vars).some(([key, value]) =>
+        !/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) || typeof value !== "string" || value.includes("\0"))) {
       return res.status(400).json({ message: "env_vars must be a key-value object" });
     }
 

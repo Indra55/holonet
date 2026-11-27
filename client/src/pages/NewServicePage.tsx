@@ -15,8 +15,8 @@ const NewServicePage: React.FC = () => {
     runtime: 'node' as Runtime,
     branch: 'main',
     root_directory: '/',
-    build_cmd: 'npm run build',
-    start_cmd: 'npm start',
+    build_cmd: '',
+    start_cmd: '',
   });
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -124,13 +124,13 @@ const NewServicePage: React.FC = () => {
             </div>
             <div className="col-span-8 flex flex-col justify-end">
               <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                {(['node', 'python', 'go', 'static'] as Runtime[]).map(r => (
+                {(['node', 'python', 'go', 'static', 'next', 'react'] as Runtime[]).map(r => (
                   <div 
                     key={r}
                     onClick={() => setFormData({ ...formData, runtime: r })}
                     className={`p-6 bg-[#121212] border cursor-pointer transition-all flex flex-col items-center text-center ${formData.runtime === r ? 'border-[#D95D39] bg-[#1A1A1A]' : 'border-[#1E293B]/10 hover:border-[#D95D39]/50'}`}
                   >
-                    {r === 'node' && <Cpu size={24} className="text-[#D95D39] mb-4" />}
+                    {(r === 'node' || r === 'next' || r === 'react') && <Cpu size={24} className="text-[#D95D39] mb-4" />}
                     {r === 'python' && <Zap size={24} className="text-[#D95D39] mb-4" />}
                     {r === 'go' && <Cloud size={24} className="text-[#D95D39] mb-4" />}
                     {r === 'static' && <Database size={24} className="text-[#D95D39] mb-4" />}

@@ -1,4 +1,4 @@
-import { execSync } from "child_process";
+import { execFileSync, execSync } from "child_process";
 import { existsSync, writeFileSync, unlinkSync } from "fs";
 
 
@@ -8,20 +8,20 @@ export interface DeployConfig {
   deploymentId: string;
   serviceId: string;
   subdomain: string;
-  runtime: "node" | "python" | "go" | "static";
+  runtime: "node" | "python" | "go" | "static" | "next" | "react";
   envVars: Record<string, string>;
 }
 
-const PORT_RANGE_START = 4000;
-const PORT_RANGE_END = 4999;
-
 const HOLONET_DOMAIN = process.env.HOLONET_DOMAIN ?? "hitanshu.xyz";
+const ROUTE_HELPER = process.env.HOLONET_ROUTE_HELPER;
 
 const RUNTIME_PORTS: Record<string, number> = {
   node: 3000,
   python: 8000,
   go: 8080,
   static: 80,
+  next: 3000,
+  react: 80,
 };
 
 function exec(cmd: string): string {
@@ -40,39 +40,28 @@ function execSafe(cmd: string): string | null {
   }
 }
 
-function getUsedPorts(): Set<number> {
-  const used = new Set<number>();
+function docker(args: string[]): string {
+  return execFileSync("docker", args, {
+    encoding: "utf-8",
+    stdio: ["ignore", "pipe", "pipe"],
+    timeout: 60_000,
+  }).trim();
+}
 
+function hasContainer(name: string): boolean {
   try {
-    const output = exec(
-      `docker ps --format '{{.Ports}}' | grep -oP '127\\.0\\.0\\.1:\\K[0-9]+' || true`
-    );
-    for (const line of output.split("\n")) {
-      const port = parseInt(line.trim(), 10);
-      if (!isNaN(port)) used.add(port);
-    }
+    return Boolean(docker(["inspect", "--format", "{{.Id}}", name]));
   } catch {
+    return false;
   }
-
-  return used;
 }
-// just checking stuff lol
-function findAvailablePort(): number {
-  const usedPorts = getUsedPorts();
-
-  for (let port = PORT_RANGE_START; port <= PORT_RANGE_END; port++) {
-    if (!usedPorts.has(port)) return port;
-  }
-
-  throw new Error(
-    `No available ports in range ${PORT_RANGE_START}-${PORT_RANGE_END}. Too many deployed services.`
-  );
-}
-
 
 const CONTAINER_PREFIX = "holonet-";
 
 function containerName(subdomain: string): string {
+  if (!/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(subdomain)) {
+    throw new Error("Invalid deployment subdomain");
+  }
   return `${CONTAINER_PREFIX}${subdomain}`;
 }
 
@@ -99,71 +88,85 @@ export async function deployContainer(
   const { subdomain, runtime, envVars } = config;
   const name = containerName(subdomain);
 
-  await stopContainer(subdomain, log);
-
-  const hostPort = findAvailablePort();
+  const candidate = `${name}_candidate`;
+  const retired = `${name}_retired`;
   const containerPort = RUNTIME_PORTS[runtime] ?? 3000;
-  await log(`Allocated port ${hostPort} → container:${containerPort}`);
-  const envFlags = Object.entries(envVars)
-    .map(([key, value]) => `-e ${key}="${value}"`)
-    .join(" ");
-
-  const dockerCmd = [
-    "docker run -d",
-    `--name ${name}`,
-    `-p 127.0.0.1:${hostPort}:${containerPort}`,
-    "--restart unless-stopped",
-    `--memory=512m`,
-    `--cpus=0.5`,
-    envFlags,
-    imageName,
-  ]
-    .filter(Boolean)
-    .join(" ");
-
-  await log(`Starting container: ${name}`);
-  const containerId = exec(dockerCmd);
-  await log(`Container started: ${containerId.slice(0, 12)}`);
-
-  await log(`Waiting for container health check...`);
-  await waitForContainer(name, log);
-
-  await configureNginx(subdomain, hostPort, log);
-
-  const deployUrl = `https://${subdomain}.${HOLONET_DOMAIN}`;
-  await log(`🚀 Live at ${deployUrl}`);
-
-  return deployUrl;
-}
-
- 
-async function waitForContainer(
-  name: string,
-  log: LogFn,
-  maxAttempts = 15,
-  intervalMs = 2000
-): Promise<void> {
-  for (let i = 0; i < maxAttempts; i++) {
-    const status = execSafe(
-      `docker inspect --format '{{.State.Status}}' ${name}`
-    );
-
-    if (status === "running") {
-      await log(`Container is running`);
-      return;
+  const args = [
+    "run", "-d", "--name", candidate, "-p", `127.0.0.1::${containerPort}`,
+    "--restart", "unless-stopped", "--memory", "512m", "--cpus", "0.5",
+  ];
+  for (const [key, value] of Object.entries(envVars)) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) || typeof value !== "string" || value.includes("\0")) {
+      throw new Error("Invalid container environment variable");
     }
-
-    if (status === "exited" || status === "dead") {
-      const logs = execSafe(`docker logs --tail 30 ${name}`) ?? "No logs available";
-      throw new Error(
-        `Container exited unexpectedly (status: ${status}).\nLast logs:\n${logs}`
-      );
-    }
-
-    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+    args.push("-e", `${key}=${value}`);
   }
 
-  throw new Error(`Container ${name} did not become healthy within ${maxAttempts * intervalMs / 1000}s`);
+  if (hasContainer(retired)) {
+    if (hasContainer(name)) docker(["rm", "-f", retired]);
+    else docker(["rename", retired, name]);
+  }
+  if (hasContainer(candidate)) docker(["rm", "-f", candidate]);
+
+  let replaced = false;
+  let activated = false;
+  try {
+    await log(`Starting candidate container for ${name}`);
+    try {
+      docker([...args, imageName]);
+    } catch {
+      throw new Error("Docker could not start the candidate container");
+    }
+    const mapping = docker(["port", candidate, `${containerPort}/tcp`]);
+    const hostPort = Number(/^127\.0\.0\.1:(\d+)$/.exec(mapping)?.[1]);
+    if (!hostPort) throw new Error("Docker did not publish a loopback port");
+    await waitForContainer(candidate, hostPort);
+
+    if (hasContainer(name)) {
+      docker(["rename", name, retired]);
+      replaced = true;
+    }
+    docker(["rename", candidate, name]);
+    activated = true;
+    await configureNginx(subdomain, hostPort, log);
+  } catch (error) {
+    const failed = activated ? name : candidate;
+    if (hasContainer(failed)) docker(["rm", "-f", failed]);
+    if (replaced) docker(["rename", retired, name]);
+    throw error;
+  }
+
+  if (replaced && hasContainer(retired)) {
+    try {
+      docker(["rm", "-f", retired]);
+    } catch (error) {
+      console.warn(`[deployer] Could not remove retired container ${retired}`, error);
+    }
+  }
+  return `https://${subdomain}.${HOLONET_DOMAIN}`;
+}
+
+async function waitForContainer(name: string, port: number): Promise<void> {
+  for (let attempt = 0; attempt < 30; attempt++) {
+    const status = docker(["inspect", "--format", "{{.State.Status}}", name]);
+    if (status === "exited" || status === "dead") {
+      throw new Error(`Container exited before serving HTTP (status: ${status})`);
+    }
+    if (status === "running") {
+      try {
+        const response = await fetch(`http://127.0.0.1:${port}/`, {
+          redirect: "manual",
+          signal: AbortSignal.timeout(1000),
+        });
+        await response.body?.cancel();
+        if (response.status < 500) return;
+      } catch {
+        // A running container may still be starting its HTTP server.
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  throw new Error("Container did not start serving HTTP");
 }
 
 const NGINX_SITES_DIR = "/etc/nginx/sites-available";
@@ -174,6 +177,11 @@ async function configureNginx(
   port: number,
   log: LogFn
 ): Promise<void> {
+  if (ROUTE_HELPER) {
+    await log(`Registering ${subdomain}.${HOLONET_DOMAIN} on loopback port ${port}`);
+    execFileSync("sudo", ["-n", ROUTE_HELPER, "set", subdomain, String(port)]);
+    return;
+  }
   const confName = `holonet-${subdomain}`;
   const confPath = `${NGINX_SITES_DIR}/${confName}`;
   const enabledPath = `${NGINX_ENABLED_DIR}/${confName}`;
@@ -255,6 +263,11 @@ server {
 }
 
 export async function removeNginxConfig(subdomain: string): Promise<void> {
+  containerName(subdomain);
+  if (ROUTE_HELPER) {
+    execFileSync("sudo", ["-n", ROUTE_HELPER, "remove", subdomain]);
+    return;
+  }
   const confName = `holonet-${subdomain}`;
   const confPath = `${NGINX_SITES_DIR}/${confName}`;
   const enabledPath = `${NGINX_ENABLED_DIR}/${confName}`;

@@ -1,8 +1,9 @@
-import { execSync } from "child_process";
-import { existsSync, mkdirSync, writeFileSync, rmSync } from "fs";
+import { execFile } from "child_process";
+import { mkdirSync, mkdtempSync, realpathSync, statSync, writeFileSync, rmSync } from "fs";
+import { promisify } from "util";
 import * as path from "path";
 
-export type Runtime = "node" | "python" | "go" | "static";
+export type Runtime = "node" | "python" | "go" | "static" | "next" | "react";
 
 export interface BuildConfig {
   deploymentId: string;
@@ -24,50 +25,45 @@ export interface BuildResult {
 
 const ECR_REGISTRY = process.env.ECR_REGISTRY ?? "";
 const ECR_REPOSITORY = process.env.ECR_REPOSITORY ?? "holonet";
-const AWS_REGION = process.env.AWS_REGION ?? "us-east-1";
 const BUILDS_DIR = process.env.BUILDS_DIR ?? "/tmp/builds";
 
 type LogFn = (message: string) => Promise<void>;
 
-function exec(cmd: string, cwd?: string): string {
-  return execSync(cmd, {
-    cwd,
-    encoding: "utf-8",
-    stdio: ["pipe", "pipe", "pipe"],
-    timeout: 300_000,
-  }).trim();
+const run = promisify(execFile);
+const buildOptions = { timeout: 900_000, maxBuffer: 8 * 1024 * 1024 };
+
+export function isValidGitUrl(url: unknown): url is string {
+  return typeof url === "string" &&
+    /^https:\/\/(github\.com|gitlab\.com|bitbucket\.org)\/[\w.-]+(?:\/[\w.-]+)+\/?$/i.test(url);
 }
 
-async function cloneRepo(
-  config: BuildConfig,
-  log: LogFn
-): Promise<string> {
-  const workDir = path.join(BUILDS_DIR, config.deploymentId);
-
-  if (existsSync(workDir)) {
-    rmSync(workDir, { recursive: true, force: true });
-  }
-  mkdirSync(workDir, { recursive: true });
-
+async function cloneRepo(config: BuildConfig, workDir: string, log: LogFn): Promise<string> {
+  if (!isValidGitUrl(config.repoUrl)) throw new Error("Invalid HTTPS repository URL");
+  const checkout = path.join(workDir, "repo");
   await log(`Cloning ${config.repoUrl} (branch: ${config.branch})...`);
+  await run("git", ["clone", "--branch", config.branch, "--depth", "1", "--", config.repoUrl, checkout], {
+    ...buildOptions,
+    env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+  });
 
-  exec(
-    `git clone --branch ${config.branch} --depth 1 ${config.repoUrl} ${workDir}`
-  );
-
-  const effectiveDir =
-    config.rootDirectory && config.rootDirectory !== "/"
-      ? path.join(workDir, config.rootDirectory)
-      : workDir;
-
-  if (!existsSync(effectiveDir)) {
-    throw new Error(
-      `Root directory "${config.rootDirectory}" not found in repository`
-    );
+  let context: string;
+  try {
+    context = realpathSync(path.join(checkout, config.rootDirectory || "/"));
+  } catch {
+    throw new Error(`Root directory "${config.rootDirectory}" not found in repository`);
+  }
+  const relative = path.relative(realpathSync(checkout), context);
+  if (relative === ".." || relative.startsWith(`..${path.sep}`) || !statSync(context).isDirectory()) {
+    throw new Error("Build root must be a directory inside the repository");
   }
 
-  await log(`Repository cloned successfully`);
-  return effectiveDir;
+  rmSync(path.join(checkout, ".git"), { recursive: true, force: true });
+  await log("Repository cloned successfully");
+  return context;
+}
+
+function shellCommand(command: string): string {
+  return JSON.stringify(["sh", "-c", command]);
 }
 
 function generateDockerfile(
@@ -86,13 +82,13 @@ WORKDIR /app
 COPY package*.json ./
 RUN npm install
 COPY . .
-RUN ${nodeBuild}
+RUN ${shellCommand(nodeBuild)}
 
 FROM node:20-alpine
 WORKDIR /app
 COPY --from=builder /app .
 EXPOSE 3000
-CMD ${startCmd ? `["sh", "-c", "${startCmd}"]` : `["npm", "start"]`}
+CMD ${startCmd ? shellCommand(startCmd) : `["npm", "start"]`}
 `.trim();
     }
 
@@ -103,25 +99,26 @@ WORKDIR /app
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 COPY . .
+${buildCmd && buildCmd !== "pip install -r requirements.txt" ? `RUN ${shellCommand(buildCmd)}` : ""}
 EXPOSE 8000
-CMD ${startCmd ? `["sh", "-c", "${startCmd}"]` : `["python", "app.py"]`}
+CMD ${startCmd ? shellCommand(startCmd) : `["python", "app.py"]`}
 `.trim();
 
     case "go":
       return `
 FROM golang:1.23-alpine AS builder
 WORKDIR /app
-COPY go.mod go.sum ./
+COPY go.* ./
 RUN go mod download
 COPY . .
-${buildCmd ? `RUN ${buildCmd}` : "RUN CGO_ENABLED=0 go build -o app ."}
+${buildCmd ? `RUN ${shellCommand(buildCmd)}` : "RUN CGO_ENABLED=0 go build -o app ."}
 
 FROM alpine:3.19
 RUN apk add --no-cache ca-certificates
 WORKDIR /app
 COPY --from=builder /app/app .
 EXPOSE 8080
-CMD ${startCmd ? `["sh", "-c", "${startCmd}"]` : `["./app"]`}
+CMD ${startCmd ? shellCommand(startCmd) : `["./app"]`}
 `.trim();
 
     case "static":
@@ -129,7 +126,7 @@ CMD ${startCmd ? `["sh", "-c", "${startCmd}"]` : `["./app"]`}
 FROM alpine:latest AS builder
 WORKDIR /app
 COPY . .
-${buildCmd ? `RUN ${buildCmd}` : "RUN echo 'No build needed'"}
+${buildCmd ? `RUN ${shellCommand(buildCmd)}` : "RUN echo 'No build needed'"}
 
 FROM nginx:alpine
 COPY --from=builder /app/ /usr/share/nginx/html/
@@ -137,85 +134,77 @@ EXPOSE 80
 CMD ["nginx", "-g", "daemon off;"]
 `.trim();
 
+    case "next": {
+      const nodeBuild = buildCmd || "npm run build";
+      return `
+FROM node:20-alpine AS builder
+RUN apk add --no-cache libc6-compat
+WORKDIR /app
+COPY package*.json ./
+RUN npm install
+COPY . .
+RUN ${shellCommand(nodeBuild)}
+
+FROM node:20-alpine
+WORKDIR /app
+COPY --from=builder /app .
+EXPOSE 3000
+CMD ${startCmd ? shellCommand(startCmd) : `["npm", "start"]`}
+`.trim();
+    }
+
+    case "react": {
+      const reactBuild = buildCmd || "npm run build";
+      return `
+FROM node:20-alpine AS builder
+WORKDIR /app
+COPY package*.json ./
+RUN npm install
+COPY . .
+RUN ${shellCommand(reactBuild)}
+RUN mkdir -p /output && if [ -d dist ]; then cp -R dist/. /output/; elif [ -d build ]; then cp -R build/. /output/; else cp -R out/. /output/; fi
+
+FROM nginx:alpine
+COPY --from=builder /output /usr/share/nginx/html
+EXPOSE 80
+CMD ["nginx", "-g", "daemon off;"]
+`.trim();
+    }
+
     default:
       throw new Error(`Unsupported runtime: ${runtime}`);
   }
 }
 
-async function buildDockerImage(
-  config: BuildConfig,
-  workDir: string,
-  log: LogFn
-): Promise<string> {
-  const imageName = ECR_REGISTRY
-    ? `${ECR_REGISTRY}/${ECR_REPOSITORY}:${config.subdomain}-${config.deploymentId.slice(0, 8)}`
-    : `holonet/${config.subdomain}:${config.deploymentId.slice(0, 8)}`;
-
-  const dockerfile = generateDockerfile(
-    config.runtime,
-    config.buildCmd,
-    config.startCmd
-  );
-  writeFileSync(path.join(workDir, "Dockerfile"), dockerfile, "utf-8");
-
-  await log(`Generated Dockerfile for runtime: ${config.runtime}`);
-  await log(`Building Docker image: ${imageName}`);
-
-  const buildArgs = Object.entries(config.envVars)
-    .map(([key, value]) => `--build-arg ${key}="${value}"`)
-    .join(" ");
-
-  exec(`docker build ${buildArgs} -t ${imageName} .`, workDir);
-
-  await log(`Docker image built successfully`);
-  return imageName;
-}
-
-async function pushToECR(
-  imageName: string,
-  log: LogFn
-): Promise<void> {
-  // ECR Integration removed for pure EC2 local deployment mode
-  return;
-}
-
-async function cleanup(
-  workDir: string,
-  imageName: string,
-  log: LogFn
-): Promise<void> {
-  await log(`🧹 Cleaning up build artifacts...`);
-
+export async function buildAndPush(config: BuildConfig, log: LogFn): Promise<string> {
+  mkdirSync(BUILDS_DIR, { recursive: true });
+  const workDir = mkdtempSync(path.resolve(BUILDS_DIR, "build-"));
   try {
-    rmSync(workDir, { recursive: true, force: true });
-  } catch (err) {
-    console.warn(`[builder] Failed to remove workDir: ${workDir}`, err);
-  }
+    const context = await cloneRepo(config, workDir, log);
+    const imageName = ECR_REGISTRY
+      ? `${ECR_REGISTRY}/${ECR_REPOSITORY}:${config.subdomain}-${config.deploymentId.slice(0, 8)}`
+      : `holonet/${config.subdomain}:${config.deploymentId.slice(0, 8)}`;
+    const dockerfile = path.join(workDir, "Dockerfile");
+    writeFileSync(dockerfile, generateDockerfile(config.runtime, config.buildCmd, config.startCmd));
 
-  await log(`Cleanup complete`);
-}
+    const args = ["build", "-f", dockerfile, "-t", imageName];
+    for (const [name, value] of Object.entries(config.envVars)) {
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) || typeof value !== "string" || value.includes("\0")) {
+        throw new Error("Invalid build environment variable");
+      }
+      args.push("--build-arg", `${name}=${value}`);
+    }
 
-export async function buildAndPush(
-  config: BuildConfig,
-  log: LogFn
-): Promise<string> {
-  let workDir = "";
-  let imageName = "";
-
-  try {
-    workDir = await cloneRepo(config, log);
-    imageName = await buildDockerImage(config, workDir, log);
-    await pushToECR(imageName, log);
+    await log(`Building Docker image: ${imageName}`);
+    try {
+      await run("docker", [...args, context], buildOptions);
+    } catch {
+      // The command line contains build arguments. Keep their values out of deployment logs.
+      throw new Error(`Docker image build failed for runtime ${config.runtime}`);
+    }
+    await log("Docker image built successfully");
     return imageName;
   } finally {
-    if (workDir || imageName) {
-      await cleanup(
-        workDir || path.join(BUILDS_DIR, config.deploymentId),
-        imageName,
-        log
-      ).catch((err) =>
-        console.error("[builder] Cleanup failed:", err)
-      );
-    }
+    rmSync(workDir, { recursive: true, force: true });
   }
 }

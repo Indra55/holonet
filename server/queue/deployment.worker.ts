@@ -1,7 +1,7 @@
 import { Worker, type Job } from "bullmq";
 import { redis } from "../redis/client";
 import pool from "../config/dbConfig";
-import { buildAndPush, type BuildConfig } from "../services/builder";
+import { buildAndPush, type BuildConfig, type Runtime } from "../services/builder";
 import { deployContainer as deploy } from "../services/deployer";
 
 export interface DeploymentJobData {
@@ -12,7 +12,7 @@ export interface DeploymentJobData {
   rootDirectory: string;
   buildCmd: string;
   startCmd: string;
-  runtime: "node" | "python" | "go" | "static";
+  runtime: Runtime;
   subdomain: string;
   envVars: Record<string, string>;
 }
@@ -154,7 +154,7 @@ const worker = new Worker<DeploymentJobData>(
   },
   {
     connection: redis,
-    concurrency: 3,
+    concurrency: 1,
     removeOnComplete: { age: 86400 },
     removeOnFail: { age: 604800 },
   }
