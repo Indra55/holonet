@@ -1,6 +1,6 @@
 # Deploy Holonet on AWS
 
-This workflow installs Bun, the Vite build, PostgreSQL 18, Redis/BullMQ, and Docker for hosted services on a dedicated Ubuntu EC2 instance. The default is `t3.medium` with a 60 GiB encrypted gp3 disk in `ap-south-1`. The CloudFormation stack provisions an Elastic IP, a public subnet and security group, operator-restricted SSH, and IMDSv2. Nginx serves the landing page, docs, GitHub sign-in, hosted service URLs, and webhooks over public HTTPS. Creating, deploying, or modifying services requires the operator credentials as well as a Holonet session. Certbot uses Cloudflare DNS-01 and reloads Nginx on renewal.
+This workflow installs Bun, the Vite build, PostgreSQL 18, Redis/BullMQ, and Docker for hosted services on a dedicated Ubuntu EC2 instance. The default is `t3.medium` with a 60 GiB encrypted gp3 disk in `ap-south-1`. The CloudFormation stack provisions an Elastic IP, a public subnet and security group, operator-restricted SSH, and IMDSv2. Nginx serves the landing page, docs, GitHub sign-in, hosted service URLs, and webhooks over public HTTPS. Creating, deploying, or modifying services requires a Holonet session. Certbot uses Cloudflare DNS-01 and reloads Nginx on renewal.
 
 ## One-time setup
 
@@ -31,7 +31,7 @@ chmod 600 deploy/aws/production.local
 ${EDITOR:-nano} deploy/aws/production.local
 ```
 
-Fill the blank values. Generate a unique operator password with `openssl rand -hex 16`. Use the config's hostnames when registering external callbacks.
+Fill the blank values. Use the config's hostnames when registering external callbacks.
 
 ```sh
 ./deploy/aws/deploy.sh plan deploy/aws/production.local
@@ -49,13 +49,13 @@ Fill the blank values. Generate a unique operator password with `openssl rand -h
 
 ## Verify a real deployment
 
-1. Open `https://holonet.hitanshu.xyz` and select **Sign in with GitHub**. Enter the operator credentials when prompted while creating the test service.
+1. Open `https://holonet.hitanshu.xyz` and select **Sign in with GitHub**.
 2. Create a **Static** service from a small public GitHub repo containing `index.html`. Leave both commands blank and choose a unique service name. A repository you own lets you test the push webhook too.
 3. Wait for **Deployed** and load `https://<service>.holonet.hitanshu.xyz` in a private window. Inspect the deployment log to confirm the Git clone, Docker build, HTTP readiness, and route registration.
 4. Confirm the repository webhook points to `https://holonet.hitanshu.xyz/api/webhooks/<service-id>`. Push a harmless HTML change and check the new deployment log and live page. GitHub requires access to manage repository hooks.
 5. For other service runtimes, bind the app to `0.0.0.0` and the expected container port. Node/Next use 3000, Python 8000, Go 8080, and Static/React 80. The default clone path supports public HTTPS Git URLs. Private repository cloning requires a separate credential integration.
 
-Holonet is an operator deployment service. Control plane credentials grant access to build and run repositories through the origin's Docker daemon. Only connect repositories and dependencies you trust.
+Holonet accounts can build and run repositories through the origin's Docker daemon.
 
 ## Data and migration
 
