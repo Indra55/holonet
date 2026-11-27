@@ -1,6 +1,6 @@
 # Deploy Holonet on AWS
 
-This workflow installs Bun, the Vite build, PostgreSQL 18, Redis/BullMQ, and Docker for hosted services on a dedicated Ubuntu EC2 instance. The default is `t3.medium` with a 60 GiB encrypted gp3 disk in `ap-south-1`. The CloudFormation stack provisions an Elastic IP, a public subnet and security group, operator-restricted SSH, and IMDSv2. Nginx serves HTTPS and asks for operator credentials. Hosted service URLs and GitHub webhooks are public. Certbot uses Cloudflare DNS-01 and reloads Nginx on renewal.
+This workflow installs Bun, the Vite build, PostgreSQL 18, Redis/BullMQ, and Docker for hosted services on a dedicated Ubuntu EC2 instance. The default is `t3.medium` with a 60 GiB encrypted gp3 disk in `ap-south-1`. The CloudFormation stack provisions an Elastic IP, a public subnet and security group, operator-restricted SSH, and IMDSv2. Nginx serves the landing page, docs, GitHub sign-in, hosted service URLs, and webhooks over public HTTPS. Creating, deploying, or modifying services requires the operator credentials as well as a Holonet session. Certbot uses Cloudflare DNS-01 and reloads Nginx on renewal.
 
 ## One-time setup
 
@@ -49,7 +49,7 @@ Fill the blank values. Generate a unique operator password with `openssl rand -h
 
 ## Verify a real deployment
 
-1. Open `https://holonet.hitanshu.xyz`, enter the operator credentials, then select **Sign in with GitHub**.
+1. Open `https://holonet.hitanshu.xyz` and select **Sign in with GitHub**. Enter the operator credentials when prompted while creating the test service.
 2. Create a **Static** service from a small public GitHub repo containing `index.html`. Leave both commands blank and choose a unique service name. A repository you own lets you test the push webhook too.
 3. Wait for **Deployed** and load `https://<service>.holonet.hitanshu.xyz` in a private window. Inspect the deployment log to confirm the Git clone, Docker build, HTTP readiness, and route registration.
 4. Confirm the repository webhook points to `https://holonet.hitanshu.xyz/api/webhooks/<service-id>`. Push a harmless HTML change and check the new deployment log and live page. GitHub requires access to manage repository hooks.
